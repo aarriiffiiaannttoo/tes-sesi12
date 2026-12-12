@@ -26,19 +26,19 @@ ARG VERSION=dev
 ARG REVISION=unknown
 ARG BRANCH=unknown
 # URL repo -> GHCR otomatis menautkan package ke repository (akses tulis untuk GITHUB_TOKEN)
-ARG SOURCE=https://github.com/hendisantika/belajar-sesi12
+ARG SOURCE=https://github.com/aarriiffiiaannttoo/tes-sesi12
 LABEL org.opencontainers.image.title="book-service" \
-      org.opencontainers.image.source="${SOURCE}" \
-      org.opencontainers.image.description="Book REST API - Sesi 12 Docker, CI/CD & Observability" \
-      org.opencontainers.image.version="${VERSION}" \
-      org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.authors="hendisantika"
+  org.opencontainers.image.source="${SOURCE}" \
+  org.opencontainers.image.description="Book REST API - Sesi 12 Docker, CI/CD & Observability" \
+  org.opencontainers.image.version="${VERSION}" \
+  org.opencontainers.image.revision="${REVISION}" \
+  org.opencontainers.image.authors="arrayfianto"
 
 WORKDIR /app
 # Patch paket OS (temuan Trivy: busybox/openssl HIGH yang sudah ada fix-nya),
 # lalu buat user non-root
 RUN apk upgrade --no-cache \
- && addgroup -S app && adduser -S app -G app
+  && addgroup -S app && adduser -S app -G app
 # Urutan: paling jarang berubah -> paling sering berubah (layer awal tetap ter-cache di registry & server)
 COPY --from=build --chown=app:app /src/target/extracted/dependencies/ ./
 COPY --from=build --chown=app:app /src/target/extracted/spring-boot-loader/ ./
@@ -53,10 +53,10 @@ EXPOSE 8080
 # APP_VERSION = build-arg VERSION (GitHub run number dari CI) -> versi di Swagger & /actuator/info
 # GIT_COMMIT / GIT_BRANCH = build-arg REVISION / BRANCH dari CI -> /actuator/info (git)
 ENV JAVA_TOOL_OPTIONS="-XX:+UseG1GC -XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError" \
-    SPRING_PROFILES_ACTIVE=docker \
-    APP_VERSION="${VERSION}" \
-    GIT_COMMIT="${REVISION}" \
-    GIT_BRANCH="${BRANCH}"
+  SPRING_PROFILES_ACTIVE=docker \
+  APP_VERSION="${VERSION}" \
+  GIT_COMMIT="${REVISION}" \
+  GIT_BRANCH="${BRANCH}"
 
 # Liveness probe untuk `docker ps` / Compose (busybox wget tersedia di alpine)
 HEALTHCHECK --interval=10s --timeout=3s --start-period=40s --retries=5 \
