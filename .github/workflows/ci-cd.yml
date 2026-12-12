@@ -1,0 +1,238 @@
+# =====================================================================
+# Sesi 12 - CI/CD: build & test -> SCA scan -> image build -> Trivy gate
+#                  -> smoke test (health/log) -> push GHCR & Docker Hub (tag run number) -> deploy SSH
+# Secret TIDAK ditulis di YAML; semua lewat GitHub Secrets / Variables.
+# =====================================================================
+name: CI/CD
+
+on:
+  # Perubahan dokumentasi saja tidak perlu build/test/deploy (workflow_dispatch tetap bisa manual)
+  push:
+    branches: [ "main" ]
+    paths-ignore: [ "docs/**", "**.md" ]
+  pull_request:
+    branches: [ "main" ]
+    paths-ignore: [ "docs/**", "**.md" ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0     # pin versi scanner
+
+jobs:
+  # -------------------------------------------------------------------
+  # 1. Compile + unit/integration test (Testcontainers) + SCA dependency
+  # -------------------------------------------------------------------
+  build-test:
+    name: Build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v6
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build & test (compile + unit + integration test)
+        run: ./mvnw -B verify
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+
+      # SCA: dependency Maven dengan CVE. ~/.m2 sudah terisi oleh langkah verify
+      # sehingga Trivy tidak perlu mengunduh POM dari Maven Central (hindari 429).
+      - name: SCA scan dependency (Trivy fs, gate HIGH/CRITICAL)
+        run: |
+          docker run --rm \
+            -v "$PWD":/src:ro -v "$HOME/.m2":/root/.m2:ro \
+            "$TRIVY_IMAGE" fs --scanners vuln --offline-scan \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            /src/pom.xml
+
+  # -------------------------------------------------------------------
+  # 2. Build image -> Trivy image scan (gate) -> smoke test Compose
+  #    -> push ke GHCR hanya jika semua lolos (dan hanya di main)
+  # -------------------------------------------------------------------
+  image:
+    name: Image build, scan & push
+    needs: build-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+      hub_image: ${{ steps.dockerhub.outputs.hub_image }}   # kosong bila push Docker Hub dilewati
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image metadata
+        id: meta
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          # Tag = GitHub run number (naik terus per run workflow -> mudah dibaca & rollback);
+          # commit SHA tetap tercatat di label org.opencontainers.image.revision
+          TAG="${GITHUB_RUN_NUMBER}"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Build image (tag = GitHub run number)
+        run: |
+          docker build \
+            --build-arg VERSION="$TAG" \
+            --build-arg REVISION="$GITHUB_SHA" \
+            --build-arg BRANCH="$GITHUB_REF_NAME" \
+            --build-arg SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:$TAG" .
+
+      - name: Scan image (Trivy, gate HIGH/CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            "$TRIVY_IMAGE" image --severity HIGH,CRITICAL --ignore-unfixed \
+            --exit-code 1 "$IMAGE:$TAG"
+
+      - name: Smoke test Compose (health + correlationId di log)
+        run: |
+          cp .env.example .env
+          sed -i "s/^DB_PASS=.*/DB_PASS=$(openssl rand -hex 16)/" .env
+          sed -i "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
+          sed -i "s/^OTLP_TRACING_ENABLED=.*/OTLP_TRACING_ENABLED=false/" .env   # smoke test tanpa Alloy/Tempo
+          docker compose up -d --no-build --wait --wait-timeout 180 db api gateway
+          curl -fsS localhost:8081/actuator/health/readiness
+          curl -fsS -H 'X-Correlation-Id: ci-${{ github.run_id }}' localhost:8080/api/books > /dev/null
+          sleep 2
+          docker compose logs --no-log-prefix gateway api | grep 'ci-${{ github.run_id }}'
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --tail 200 || true
+
+      - name: Stop Compose
+        if: always()
+        run: docker compose down -v || true
+
+      - name: Push image ke GHCR (hanya jika semua lolos)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$TAG"
+          docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          echo "### GHCR: \`$IMAGE:$TAG\` (commit \`${GITHUB_SHA::12}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      # Docker Hub (opsional): aktif bila variable DOCKERHUB_USERNAME & secret DOCKERHUB_TOKEN diisi.
+      # Repository default <username>/belajar-sesi12, override dengan variable DOCKERHUB_REPOSITORY.
+      - name: Push image ke Docker Hub (hanya jika semua lolos)
+        id: dockerhub
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}  # username bukan rahasia -> variable
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+        run: |
+          if [[ -z "$DOCKERHUB_USERNAME" || -z "$DOCKERHUB_TOKEN" ]]; then
+            echo "::warning title=Docker Hub::Dilewati - variable DOCKERHUB_USERNAME / secret DOCKERHUB_TOKEN belum diset"
+            exit 0
+          fi
+          HUB_IMAGE="docker.io/${DOCKERHUB_REPOSITORY:-$DOCKERHUB_USERNAME/${GITHUB_REPOSITORY#*/}}"
+          HUB_IMAGE="${HUB_IMAGE,,}"
+          echo "$DOCKERHUB_TOKEN" | docker login docker.io -u "$DOCKERHUB_USERNAME" --password-stdin
+          for t in "$TAG" latest; do
+            docker tag "$IMAGE:$TAG" "$HUB_IMAGE:$t"
+            docker push "$HUB_IMAGE:$t"
+          done
+          echo "hub_image=$HUB_IMAGE" >> "$GITHUB_OUTPUT"
+          echo "### Docker Hub: \`$HUB_IMAGE:$TAG\` (commit \`${GITHUB_SHA::12}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+  # -------------------------------------------------------------------
+  # 3. Deploy via SSH (opsional). Aktifkan dengan repository variable
+  #    DEPLOY_ENABLED=true (opsional DEPLOY_DIR, DEPLOY_PORT) + secrets DEPLOY_HOST,
+  #    DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS (ssh-keyscan -p <port> <host>). Environment "development" (dev server).
+  #    Registry pull: variable DEPLOY_REGISTRY = ghcr (default) | dockerhub (fallback ke GHCR bila push Docker Hub dilewati).
+  #    Pull: DEPLOY_PULL_TIMEOUT (detik/percobaan, default 300), DEPLOY_PULL_RETRIES (default 3).
+  # -------------------------------------------------------------------
+  deploy:
+    name: Deploy (SSH)
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30                # jangan menggantung sampai default 6 jam (3 x pull 300s + start + rollback)
+    environment: development          # dev server; buat environment "production" terpisah untuk server produksi
+    env:
+      IMAGE: ${{ vars.DEPLOY_REGISTRY == 'dockerhub' && needs.image.outputs.hub_image || needs.image.outputs.image }}
+      TAG: ${{ needs.image.outputs.tag }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/opt/book-service' }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          # Opsi ssh/scp: tanpa prompt password, deteksi koneksi putus
+          printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n  BatchMode yes\n  ServerAliveInterval 30\n  ServerAliveCountMax 4\n  ConnectTimeout 15\n' > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - name: Copy compose & config ke server
+        run: |
+          ssh -p "$DEPLOY_PORT" -i ~/.ssh/id_deploy "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$DEPLOY_DIR'"
+          scp -P "$DEPLOY_PORT" -i ~/.ssh/id_deploy -r docker-compose.yml gateway deploy/deploy.sh \
+            "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_DIR/"
+
+      # Konfigurasi & secret dikirim lewat STDIN ssh -> langsung ke proses deploy.sh.
+      # Tidak ditulis ke file di server dan tidak muncul di command line (ps).
+      - name: Deploy image ${{ needs.image.outputs.tag }} (${{ vars.DEPLOY_REGISTRY || 'ghcr' }})
+        env:
+          DB_PASS: ${{ secrets.DB_PASS }}
+          GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+          DB_URL: ${{ vars.DB_URL }}
+          DB_USER: ${{ vars.DB_USER }}
+          DB_NAME: ${{ vars.DB_NAME || 'book_db' }}
+          COMPOSE_PROFILES: ${{ vars.COMPOSE_PROFILES }}
+          TRACING_SAMPLING: ${{ vars.TRACING_SAMPLING || '0.1' }}
+          OTLP_TRACING_ENABLED: ${{ vars.OTLP_TRACING_ENABLED || 'false' }}
+          OTLP_TRACING_ENDPOINT: ${{ vars.OTLP_TRACING_ENDPOINT || 'http://localhost:4318/v1/traces' }}
+          SWAGGER_ENABLED: ${{ vars.SWAGGER_ENABLED || 'true' }}
+          APP_ORGANIZATION: ${{ vars.APP_ORGANIZATION || 'Autochem' }}
+          GATEWAY_ACTUATOR: ${{ vars.GATEWAY_ACTUATOR || 'health' }}
+          ACTUATOR_EXPOSURE_INCLUDE: ${{ vars.ACTUATOR_EXPOSURE_INCLUDE || 'health,info,prometheus' }}
+          ACTUATOR_EXPOSURE_EXCLUDE: ${{ vars.ACTUATOR_EXPOSURE_EXCLUDE }}
+          PULL_TIMEOUT: ${{ vars.DEPLOY_PULL_TIMEOUT || '300' }}
+          PULL_RETRIES: ${{ vars.DEPLOY_PULL_RETRIES || '3' }}
+          GATEWAY_HOST_PORT: ${{ vars.GATEWAY_HOST_PORT }}
+          API_HOST_PORT: ${{ vars.API_HOST_PORT }}
+          PROMETHEUS_HOST_PORT: ${{ vars.PROMETHEUS_HOST_PORT }}
+          GRAFANA_HOST_PORT: ${{ vars.GRAFANA_HOST_PORT }}
+        run: |
+          {
+            for v in IMAGE TAG COMPOSE_PROFILES DB_URL DB_NAME DB_USER DB_PASS GRAFANA_ADMIN_PASSWORD TRACING_SAMPLING OTLP_TRACING_ENABLED OTLP_TRACING_ENDPOINT SWAGGER_ENABLED APP_ORGANIZATION GATEWAY_ACTUATOR ACTUATOR_EXPOSURE_INCLUDE ACTUATOR_EXPOSURE_EXCLUDE PULL_TIMEOUT PULL_RETRIES; do
+              printf 'export %s=%q\n' "$v" "${!v}"
+            done
+            for v in GATEWAY_HOST_PORT API_HOST_PORT PROMETHEUS_HOST_PORT GRAFANA_HOST_PORT; do
+              [[ -n "${!v}" ]] && printf 'export %s=%q\n' "$v" "${!v}"
+            done
+          } | ssh -p "$DEPLOY_PORT" -i ~/.ssh/id_deploy "$DEPLOY_USER@$DEPLOY_HOST" \
+                "cd '$DEPLOY_DIR' && bash deploy.sh"

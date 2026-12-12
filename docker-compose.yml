@@ -1,0 +1,192 @@
+# =====================================================================
+# Sesi 12 - Docker Compose: gateway + book-service + PostgreSQL
+#           + Grafana stack (Prometheus, Grafana, Loki, Tempo, Alloy) -> profile "observability"
+#           Panduan: docs/observability-docker-compose.md
+#
+#   cp .env.example .env   # isi password, .env tidak di-commit
+#   docker compose up -d --build
+#
+# Database:
+#   - Lokal / CI : COMPOSE_PROFILES=local-db (default di .env.example)
+#                  -> service "db" (PostgreSQL container) ikut dijalankan
+#   - Dev server : PostgreSQL sudah terinstall di host -> tanpa profile local-db
+#                  dan set DB_URL=jdbc:postgresql://host.docker.internal:5432/<db>
+#
+# Observability (Prometheus + Grafana): profile "observability".
+#   - Lokal / CI : COMPOSE_PROFILES=local-db,observability
+#   - Dev server : TIDAK di-deploy (hanya api + gateway); Prometheus & Grafana
+#                  di-install manual -> docs/observability-dev-server.md
+# =====================================================================
+name: ${COMPOSE_PROJECT_NAME:-sesi12}
+
+services:
+  db:
+    image: postgres:19-alpine3.24
+    profiles: [ "local-db" ]           # opsional: tidak dipakai bila PostgreSQL ada di host
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-book_db}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASS:-}
+    volumes:
+      # PostgreSQL 18+: mount di /var/lib/postgresql (data di subfolder per versi, mis. 19/docker)
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Port DB TIDAK diekspos ke publik; hanya localhost untuk debugging
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
+    networks: [ backend ]
+
+  api:
+    image: ${IMAGE:-book-service}:${TAG:-local}
+    build:
+      context: .
+      args:
+        VERSION: ${TAG:-local}
+        REVISION: ${GIT_COMMIT:-unknown}   # build lokal: GIT_COMMIT=$(git rev-parse HEAD) docker compose build
+        BRANCH: ${GIT_BRANCH:-unknown}
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      # Default: container "db". Override di .env untuk PostgreSQL di host.
+      DB_URL: ${DB_URL:-jdbc:postgresql://db:5432/${DB_NAME:-book_db}}
+      DB_USER: ${DB_USER:-postgres}
+      DB_PASS: ${DB_PASS:-}
+      TRACING_SAMPLING: ${TRACING_SAMPLING:-0.1}
+      OTLP_TRACING_ENABLED: ${OTLP_TRACING_ENABLED:-false}                              # dev: true
+      OTLP_TRACING_ENDPOINT: ${OTLP_TRACING_ENDPOINT:-http://localhost:4318/v1/traces}  # dev: Alloy di host.docker.internal:4318
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}      # false untuk production
+      ACTUATOR_EXPOSURE_INCLUDE: ${ACTUATOR_EXPOSURE_INCLUDE:-health,info,prometheus}   # dev: *
+      ACTUATOR_EXPOSURE_EXCLUDE: ${ACTUATOR_EXPOSURE_EXCLUDE:-}                         # dev: heapdump
+      APP_ORGANIZATION: ${APP_ORGANIZATION:-Autochem}  # /actuator/info app.organization.name
+    depends_on:
+      db:
+        condition: service_healthy     # API menunggu PostgreSQL siap
+        required: false                # diabaikan bila profile local-db tidak aktif
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # akses PostgreSQL yang terinstall di host
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health/readiness | grep -q UP" ]
+      interval: 10s
+      timeout: 3s
+      start_period: 40s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512m                 # heap = 75% (MaxRAMPercentage)
+          cpus: "1.0"
+    # Hanya localhost (actuator & debugging); traffic publik lewat gateway
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-8081}:8080"
+    networks: [ backend ]
+
+  gateway:
+    image: nginx:1.29-alpine
+    restart: unless-stopped
+    volumes:
+      # template di-render (envsubst ${GATEWAY_*}) ke /etc/nginx/conf.d/default.conf saat container start
+      - ./gateway/templates:/etc/nginx/templates:ro
+      - ./gateway/snippets:/etc/nginx/snippets:ro
+      - ./gateway/actuator:/etc/nginx/actuator:ro
+    environment:
+      NGINX_ENVSUBST_FILTER: "^GATEWAY_"            # hanya ${GATEWAY_*} yang diganti (variable nginx $... aman)
+      GATEWAY_ACTUATOR: ${GATEWAY_ACTUATOR:-health}  # none | health (default, prod) | full (dev)
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1/health | grep -q UP" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    ports:
+      - "${GATEWAY_HOST_PORT:-8080}:80"
+    networks: [ backend ]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [ "observability" ]
+    restart: unless-stopped
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      - prometheus-data:/prometheus
+    depends_on: [ api ]
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
+    networks: [ backend ]
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    profiles: [ "observability" ]
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [ prometheus, loki, tempo ]
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3000}:3000"
+    networks: [ backend ]
+
+  # ---- Log & trace (docs/observability-docker-compose.md) ----
+  loki:
+    image: grafana/loki:3.7.11
+    profiles: [ "observability" ]
+    restart: unless-stopped
+    command: [ "-config.file=/etc/loki/config.yaml" ]
+    volumes:
+      - ./observability/loki/loki-compose.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:${LOKI_HOST_PORT:-3100}:3100"
+    networks: [ backend ]
+
+  tempo:
+    image: grafana/tempo:3.1.2
+    profiles: [ "observability" ]
+    restart: unless-stopped
+    command: [ "-config.file=/etc/tempo/config.yaml" ]
+    volumes:
+      - ./observability/tempo/tempo-compose.yaml:/etc/tempo/config.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:${TEMPO_HOST_PORT:-3200}:3200"
+    networks: [ backend ]
+
+  # Alloy: kirim log container api & gateway -> Loki, terima span OTLP dari api (alloy:4318) -> Tempo
+  alloy:
+    image: grafana/alloy:v1.22.1
+    profiles: [ "observability" ]
+    restart: unless-stopped
+    user: "0"                                   # baca /var/run/docker.sock (lokal saja)
+    command: [ "run", "--server.http.listen-addr=0.0.0.0:12345", "--storage.path=/var/lib/alloy/data",
+               "--disable-reporting", "/etc/alloy/config.alloy" ]
+    volumes:
+      - ./observability/alloy/config-compose.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    depends_on: [ loki, tempo ]
+    ports:
+      - "127.0.0.1:${ALLOY_HOST_PORT:-12345}:12345"   # UI Alloy (status pipeline)
+    networks: [ backend ]
+
+volumes:
+  pgdata:
+  prometheus-data:
+  grafana-data:
+  loki-data:
+  tempo-data:
+  alloy-data:
+
+networks:
+  backend:

@@ -1,0 +1,30 @@
+# =====================================================================
+# Datasource Loki untuk Grafana NATIVE di dev server.
+# (Folder dev-server/ TIDAK di-mount ke Grafana Compose lokal; datasource lokal ada di provisioning/datasources/)
+# "$${...}" = escape: provisioning Grafana mengganti ${...} dengan environment variable (hasilnya kosong).
+# Menyalin ke: /etc/grafana/provisioning/datasources/loki.yml  (docs/observability-dev-server.md langkah 6 & 7)
+# =====================================================================
+apiVersion: 1
+datasources:
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://127.0.0.1:3100
+    jsonData:
+      maxLines: 1000
+      # Klik nilai correlationId di baris log -> semua log (gateway + api) untuk request yang sama
+      derivedFields:
+        - name: correlationId
+          matcherType: regex
+          matcherRegex: '"correlationId":"([0-9a-zA-Z._-]+)"'
+          datasourceUid: loki
+          url: '{env="dev"} | correlationId="$${__value.raw}"'
+          urlDisplayLabel: Semua log request ini
+        # Klik traceId -> trace lengkap di Tempo (span HTTP, durasi, atribut correlation.id)
+        - name: traceId
+          matcherType: regex
+          matcherRegex: '"traceId":"([0-9a-f]{32})"'
+          datasourceUid: tempo
+          url: '$${__value.raw}'
+          urlDisplayLabel: Lihat trace di Tempo
