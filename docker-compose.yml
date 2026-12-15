@@ -25,7 +25,7 @@ services:
     profiles: [ "local-db" ] # opsional: tidak dipakai bila PostgreSQL ada di host
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME:-book_db_arifianto}
+      POSTGRES_DB: ${DB_NAME:-book_db}
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASS:-}
     volumes:
@@ -53,7 +53,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: docker
       # Default: container "db". Override di .env untuk PostgreSQL di host.
-      DB_URL: ${DB_URL:-jdbc:postgresql://db:5432/${DB_NAME:-book_db_arifianto}}
+      DB_URL: ${DB_URL:-jdbc:postgresql://db:5432/${DB_NAME:-book_db}}
       DB_USER: ${DB_USER:-postgres}
       DB_PASS: ${DB_PASS:-}
       TRACING_SAMPLING: ${TRACING_SAMPLING:-0.1}
