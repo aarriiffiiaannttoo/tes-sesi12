@@ -25,32 +25,29 @@ import java.util.List;
  * <p>
  * Metadata OpenAPI untuk Swagger UI ({@code /swagger-ui/index.html}).
  * Server URL relatif ("/") agar "Try it out" tetap benar di belakang gateway
- * (mis. diakses lewat port 8082 nginx, bukan port aplikasi).
+ * (mis. diakses lewat port 8080 nginx, bukan port aplikasi).
  */
 @Configuration
 public class OpenApiConfig {
 
-        /**
-         * Versi = {@code app.version} (GitHub run number image, dari env
-         * {@code APP_VERSION});
-         * bila kosong (jalan dari IDE) fallback ke versi build Maven.
-         */
-        @Bean
-        OpenAPI bookServiceOpenApi(@Value("${app.version:}") String appVersion,
-                        ObjectProvider<BuildProperties> buildProperties) {
-                String version = !appVersion.isBlank()
-                                ? appVersion
-                                : buildProperties.stream().map(BuildProperties::getVersion).findFirst().orElse("dev");
-                return new OpenAPI()
-                                .info(new Info()
-                                                .title("Book Service API")
-                                                .version(version)
-                                                .description("Book REST API - Sesi 12: Docker, CI/CD & Production Observability. "
-                                                                + "Kirim header X-Correlation-Id untuk menelusuri request di log.")
-                                                .contact(new Contact().name("hendisantika")
-                                                                .url("https://s.id/hendisantika"))
-                                                .license(new License().name("Apache 2.0")
-                                                                .url("https://www.apache.org/licenses/LICENSE-2.0")))
-                                .servers(List.of(new Server().url("/").description("Server saat ini (lewat gateway)")));
-        }
+    /**
+     * Versi = {@code app.version} (GitHub run number image, dari env {@code APP_VERSION});
+     * bila kosong (jalan dari IDE) fallback ke versi build Maven.
+     */
+    @Bean
+    OpenAPI bookServiceOpenApi(@Value("${app.version:}") String appVersion,
+                               ObjectProvider<BuildProperties> buildProperties) {
+        String version = !appVersion.isBlank()
+                ? appVersion
+                : buildProperties.stream().map(BuildProperties::getVersion).findFirst().orElse("dev");
+        return new OpenAPI()
+                .info(new Info()
+                        .title("Book Service API")
+                        .version(version)
+                        .description("Book REST API - Sesi 12: Docker, CI/CD & Production Observability. "
+                                + "Kirim header X-Correlation-Id untuk menelusuri request di log.")
+                        .contact(new Contact().name("hendisantika").url("https://s.id/hendisantika"))
+                        .license(new License().name("Apache 2.0").url("https://www.apache.org/licenses/LICENSE-2.0")))
+                .servers(List.of(new Server().url("/").description("Server saat ini (lewat gateway)")));
+    }
 }

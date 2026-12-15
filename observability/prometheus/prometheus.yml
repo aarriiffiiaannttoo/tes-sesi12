@@ -9,6 +9,6 @@ scrape_configs:
   - job_name: book-service
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: [ "api:8082" ]
+      - targets: [ "api:8080" ]
         labels:
           env: docker
