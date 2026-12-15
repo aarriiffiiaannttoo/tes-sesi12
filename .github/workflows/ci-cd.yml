@@ -210,7 +210,7 @@ jobs:
           GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
           DB_URL: ${{ vars.DB_URL }}
           DB_USER: ${{ vars.DB_USER }}
-          DB_NAME: ${{ vars.DB_NAME || 'book_db' }}
+          DB_NAME: ${{ vars.DB_NAME || 'book_db_arifianto' }}
           COMPOSE_PROFILES: ${{ vars.COMPOSE_PROFILES }}
           TRACING_SAMPLING: ${{ vars.TRACING_SAMPLING || '0.1' }}
           OTLP_TRACING_ENABLED: ${{ vars.OTLP_TRACING_ENABLED || 'false' }}

@@ -7,9 +7,9 @@ spring:
     name: book-service
   # Database (override via DB_URL / DB_USER / DB_PASS)
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/book_db}
-    username: ${DB_USER:postgres}
-    password: ${DB_PASS:postgres}
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/book_db_arifianto}
+    username: ${DB_USER:arifianto}
+    password: ${DB_PASS:AutoChem@!2026}
     hikari:
       pool-name: BookHikariPool
       maximum-pool-size: ${DB_POOL_SIZE:10}
@@ -37,7 +37,7 @@ app:
   version: ${APP_VERSION:}
 
 server:
-  port: 8080
+  port: 8811
   shutdown: graceful
   # Hormati X-Forwarded-* dari gateway nginx -> URL absolut (mis. redirect /swagger-ui.html) memakai host:port publik
   forward-headers-strategy: framework
