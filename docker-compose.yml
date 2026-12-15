@@ -70,7 +70,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway" # akses PostgreSQL yang terinstall di host
     healthcheck:
-      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8310/actuator/health/readiness | grep -q UP" ]
+      test: [ "CMD-SHELL", "wget -qO- http://127.0.0.1:8082/actuator/health/readiness | grep -q UP" ]
       interval: 10s
       timeout: 3s
       start_period: 40s
@@ -82,7 +82,7 @@ services:
           cpus: "1.0"
     # Hanya localhost (actuator & debugging); traffic publik lewat gateway
     ports:
-      - "127.0.0.1:${API_HOST_PORT:-8310}:8310"
+      - "127.0.0.1:${API_HOST_PORT:-8082}:8082"
     networks: [ backend ]
 
   gateway:
@@ -105,7 +105,7 @@ services:
       timeout: 3s
       retries: 5
     ports:
-      - "${GATEWAY_HOST_PORT:-8310}:80"
+      - "${GATEWAY_HOST_PORT:-8082}:80"
     networks: [ backend ]
 
   prometheus:

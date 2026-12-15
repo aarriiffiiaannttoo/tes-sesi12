@@ -25,7 +25,7 @@ import java.util.List;
  * <p>
  * Metadata OpenAPI untuk Swagger UI ({@code /swagger-ui/index.html}).
  * Server URL relatif ("/") agar "Try it out" tetap benar di belakang gateway
- * (mis. diakses lewat port 8310 nginx, bukan port aplikasi).
+ * (mis. diakses lewat port 8082 nginx, bukan port aplikasi).
  */
 @Configuration
 public class OpenApiConfig {

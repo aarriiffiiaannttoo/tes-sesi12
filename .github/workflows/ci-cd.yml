@@ -114,8 +114,8 @@ jobs:
           sed -i "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 16)/" .env
           sed -i "s/^OTLP_TRACING_ENABLED=.*/OTLP_TRACING_ENABLED=false/" .env   # smoke test tanpa Alloy/Tempo
           docker compose up -d --no-build --wait --wait-timeout 180 db api gateway
-          curl -fsS localhost:8310/actuator/health/readiness
-          curl -fsS -H 'X-Correlation-Id: ci-${{ github.run_id }}' localhost:8310/api/books > /dev/null
+          curl -fsS localhost:8082/actuator/health/readiness
+          curl -fsS -H 'X-Correlation-Id: ci-${{ github.run_id }}' localhost:8082/api/books > /dev/null
           sleep 2
           docker compose logs --no-log-prefix gateway api | grep 'ci-${{ github.run_id }}'
 
