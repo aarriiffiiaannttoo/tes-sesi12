@@ -19,7 +19,7 @@ log_format json_combined escape=json
   '"status":$status,"requestTimeSec":$request_time,"upstream":"$upstream_addr","upstreamTimeSec":"$upstream_response_time"}';
 
 upstream book_service {
-    server api:8082;
+    server api:8310;
     keepalive 16;
 }
 

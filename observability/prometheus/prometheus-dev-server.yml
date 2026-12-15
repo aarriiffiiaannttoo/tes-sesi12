@@ -1,7 +1,7 @@
 # =====================================================================
 # Prometheus terinstall NATIVE di dev server (bukan container).
 # Menyalin ke: /etc/prometheus/prometheus.yml  (lihat docs/observability-dev-server.md)
-# book-service (container api) mem-publish port ke host 127.0.0.1:8082
+# book-service (container api) mem-publish port ke host 127.0.0.1:8310
 # =====================================================================
 global:
   scrape_interval: 15s
@@ -14,7 +14,7 @@ scrape_configs:
   - job_name: book-service
     metrics_path: /actuator/prometheus
     static_configs:
-      - targets: [ "127.0.0.1:8082" ]
+      - targets: [ "127.0.0.1:8310" ]
         labels:
           env: dev
 

@@ -37,7 +37,7 @@ app:
   version: ${APP_VERSION:}
 
 server:
-  port: 8082
+  port: 8310
   shutdown: graceful
   # Hormati X-Forwarded-* dari gateway nginx -> URL absolut (mis. redirect /swagger-ui.html) memakai host:port publik
   forward-headers-strategy: framework
@@ -73,7 +73,7 @@ management:
       group:
         readiness:
           include: readinessState, db
-        # Health check publik lewat gateway (GET :8082/actuator/health -> /actuator/health/public):
+        # Health check publik lewat gateway (GET :8310/actuator/health -> /actuator/health/public):
         # status + status per komponen saja, tanpa detail (versi DB, disk, query). DOWN -> HTTP 503.
         public:
           include: livenessState, readinessState, db

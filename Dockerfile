@@ -46,7 +46,7 @@ COPY --from=build --chown=app:app /src/target/extracted/snapshot-dependencies/ .
 COPY --from=build --chown=app:app /src/target/extracted/application/ ./
 USER app
 
-EXPOSE 8082
+EXPOSE 8310
 
 # MaxRAMPercentage -> heap mengikuti limit memori container (hindari OOMKilled)
 # UseG1GC -> tanpa flag ini JVM memilih Serial GC bila memori container < ~1.8 GB / CPU < 2 (ergonomics)
@@ -60,6 +60,6 @@ ENV JAVA_TOOL_OPTIONS="-XX:+UseG1GC -XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemo
 
 # Liveness probe untuk `docker ps` / Compose (busybox wget tersedia di alpine)
 HEALTHCHECK --interval=10s --timeout=3s --start-period=40s --retries=5 \
-  CMD wget -qO- http://127.0.0.1:8082/actuator/health/liveness | grep -q '"UP"' || exit 1
+  CMD wget -qO- http://127.0.0.1:8310/actuator/health/liveness | grep -q '"UP"' || exit 1
 
 ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
